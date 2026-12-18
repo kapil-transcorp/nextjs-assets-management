@@ -9,22 +9,33 @@ export async function getStorageProvider(
   providerId: string | null;
   adapter: StorageProviderAdapter;
 }> {
+  const envWantsS3 =
+    process.env.STORAGE_PROVIDER === "s3" && Boolean(process.env.S3_BUCKET);
+
   const dbProvider = providerId
     ? await prisma.storageProvider.findUnique({ where: { id: providerId } })
-    : await prisma.storageProvider.findFirst({
+    : (await prisma.storageProvider.findFirst({
+        where: envWantsS3
+          ? { type: "S3", isActive: true }
+          : { isDefault: true, isActive: true },
+        orderBy: { isDefault: "desc" },
+      })) ??
+      (await prisma.storageProvider.findFirst({
         where: { isDefault: true, isActive: true },
-      });
+      }));
 
   if (dbProvider?.type === "S3") {
     const cfg = (dbProvider.config as Record<string, unknown>) ?? {};
     return {
       providerId: dbProvider.id,
       adapter: new S3StorageProvider({
-        region: String(cfg.region || process.env.S3_REGION || "us-east-1"),
-        bucket: String(cfg.bucket || process.env.S3_BUCKET || ""),
-        endpoint: String(cfg.endpoint || process.env.S3_ENDPOINT || ""),
+        region: String(process.env.S3_REGION || cfg.region || "auto"),
+        bucket: String(process.env.S3_BUCKET || cfg.bucket || ""),
+        endpoint: String(process.env.S3_ENDPOINT || cfg.endpoint || ""),
         forcePathStyle: Boolean(
-          cfg.forcePathStyle ?? process.env.S3_FORCE_PATH_STYLE === "true",
+          process.env.S3_FORCE_PATH_STYLE !== undefined
+            ? process.env.S3_FORCE_PATH_STYLE === "true"
+            : cfg.forcePathStyle,
         ),
         accessKeyId: process.env.S3_ACCESS_KEY_ID || "",
         secretAccessKey: process.env.S3_SECRET_ACCESS_KEY || "",
@@ -33,11 +44,11 @@ export async function getStorageProvider(
     };
   }
 
-  if (process.env.STORAGE_PROVIDER === "s3" && process.env.S3_BUCKET) {
+  if (!providerId && envWantsS3 && process.env.S3_BUCKET) {
     return {
-      providerId: dbProvider?.id ?? null,
+      providerId: null,
       adapter: new S3StorageProvider({
-        region: process.env.S3_REGION || "us-east-1",
+        region: process.env.S3_REGION || "auto",
         bucket: process.env.S3_BUCKET,
         endpoint: process.env.S3_ENDPOINT || "",
         forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",

@@ -257,19 +257,50 @@ async function main() {
   });
 
   // 5. Storage Provider & Quotas
+  const useS3ByDefault =
+    process.env.STORAGE_PROVIDER === "s3" && Boolean(process.env.S3_BUCKET);
+
   await prisma.storageProvider.upsert({
     where: { name: "Local Private Storage" },
-    update: { isDefault: true, isActive: true },
+    update: { isDefault: !useS3ByDefault, isActive: true },
     create: {
       name: "Local Private Storage",
       type: "LOCAL",
-      isDefault: true,
+      isDefault: !useS3ByDefault,
       isActive: true,
       config: {
         basePath: process.env.LOCAL_STORAGE_PATH || "./storage/private",
       },
     },
   });
+
+  if (useS3ByDefault && process.env.S3_BUCKET) {
+    await prisma.storageProvider.upsert({
+      where: { name: "S3 Object Storage" },
+      update: {
+        isDefault: true,
+        isActive: true,
+        config: {
+          region: process.env.S3_REGION || "auto",
+          bucket: process.env.S3_BUCKET,
+          endpoint: process.env.S3_ENDPOINT || "",
+          forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",
+        },
+      },
+      create: {
+        name: "S3 Object Storage",
+        type: "S3",
+        isDefault: true,
+        isActive: true,
+        config: {
+          region: process.env.S3_REGION || "auto",
+          bucket: process.env.S3_BUCKET,
+          endpoint: process.env.S3_ENDPOINT || "",
+          forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",
+        },
+      },
+    });
+  }
 
   const existingOrgQuota = await prisma.storageQuota.findFirst({
     where: { targetType: "ORGANIZATION", targetId: null },
