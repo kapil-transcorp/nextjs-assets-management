@@ -1,0 +1,764 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum PermissionAction {
+  VIEW
+  PREVIEW
+  UPLOAD
+  DOWNLOAD
+  CREATE
+  RENAME
+  EDIT
+  MOVE
+  COPY
+  DELETE
+  RESTORE
+  SHARE
+  MANAGE_ACCESS
+}
+
+enum PermissionEffect {
+  ALLOW
+  DENY
+}
+
+enum ResourceType {
+  FOLDER
+  FILE
+  USER
+  DEPARTMENT
+  ROLE
+  PERMISSION
+  SHARE_LINK
+  ACCESS_REQUEST
+  STORAGE
+  SETTINGS
+  SYSTEM
+}
+
+enum AccessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum QuarantineStatus {
+  PENDING
+  CLEAN
+  QUARANTINED
+}
+
+enum StorageProviderType {
+  LOCAL
+  S3
+}
+
+enum QuotaTargetType {
+  ORGANIZATION
+  DEPARTMENT
+  USER
+  FOLDER
+}
+
+enum UploadSessionStatus {
+  INITIATED
+  UPLOADING
+  COMPLETED
+  ABORTED
+  EXPIRED
+}
+
+enum AuditStatus {
+  SUCCESS
+  FAILURE
+  DENIED
+}
+
+enum NotificationType {
+  FOLDER_ASSIGNED
+  FILE_SHARED
+  ACCESS_REQUEST_RECEIVED
+  ACCESS_REQUEST_APPROVED
+  ACCESS_REQUEST_REJECTED
+  PERMISSION_CHANGED
+  STORAGE_LIMIT_APPROACHING
+  UPLOAD_COMPLETED
+  USER_INVITED
+  SECURITY_ALERT
+}
+
+// ============================================================================
+// Authentication & Identity
+// ============================================================================
+
+model User {
+  id                       String    @id @default(uuid()) @db.Uuid
+  email                    String    @unique
+  name                     String
+  passwordHash             String?
+  employeeId               String?   @unique
+  phoneNumber              String?
+  avatarUrl                String?
+  designation              String?
+  isActive                 Boolean   @default(true)
+  emailVerified            DateTime?
+  twoFactorEnabled         Boolean   @default(false)
+  twoFactorSecretEncrypted String?
+  failedLoginAttempts      Int       @default(0)
+  lockedUntil              DateTime?
+  sessionVersion           Int       @default(1)
+  lastLoginAt              DateTime?
+  passwordChangedAt        DateTime?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  deletedAt                DateTime?
+
+  accounts               Account[]
+  sessions               Session[]
+  userRoles              UserRole[]
+  departmentMemberships  DepartmentMember[]
+  managedDepartments     Department[]             @relation("DepartmentAdmin")
+  groupMemberships       GroupMember[]
+  ownedFolders           Folder[]                 @relation("FolderOwner")
+  deletedFolders         Folder[]                 @relation("FolderDeletedBy")
+  ownedFiles             File[]                   @relation("FileOwner")
+  deletedFiles           File[]                   @relation("FileDeletedBy")
+  uploadedVersions       FileVersion[]            @relation("VersionUploader")
+  folderPermissions      FolderPermission[]       @relation("FolderPermissionUser")
+  grantedFolderPerms     FolderPermission[]       @relation("FolderPermissionGrantor")
+  filePermissions        FilePermission[]         @relation("FilePermissionUser")
+  grantedFilePerms       FilePermission[]         @relation("FilePermissionGrantor")
+  createdShareLinks      ShareLink[]              @relation("ShareLinkCreator")
+  accessRequests         AccessRequest[]          @relation("AccessRequester")
+  reviewedAccessRequests AccessRequest[]          @relation("AccessReviewer")
+  favorites              Favorite[]
+  recentActivities       RecentActivity[]
+  auditLogs              AuditLog[]               @relation("AuditActor")
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
+  uploadSessions         UploadSession[]
+  sentInvitations        UserInvitation[]         @relation("InvitationSender")
+  updatedSettings        SystemSetting[]          @relation("SettingUpdater")
+
+  @@index([isActive])
+  @@index([deletedAt])
+}
+
+model Account {
+  id                String  @id @default(uuid()) @db.Uuid
+  userId            String  @db.Uuid
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(uuid()) @db.Uuid
+  sessionToken String   @unique
+  userId       String   @db.Uuid
+  expires      DateTime
+  ipAddress    String?
+  userAgent    String?
+  rememberMe   Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expires])
+}
+
+model VerificationToken {
+  id         String   @id @default(uuid()) @db.Uuid
+  identifier String
+  tokenHash  String   @unique
+  purpose    String   @default("EMAIL_VERIFY") // EMAIL_VERIFY | PASSWORD_RESET | TWO_FACTOR
+  expires    DateTime
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([identifier, purpose])
+  @@index([expires])
+}
+
+model UserInvitation {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String
+  name         String?
+  roleId       String    @db.Uuid
+  departmentId String?   @db.Uuid
+  tokenHash    String    @unique
+  invitedById  String    @db.Uuid
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  role       Role        @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  invitedBy  User        @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([email])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// RBAC, Departments & Groups
+// ============================================================================
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isSystem    Boolean  @default(false)
+  priority    Int      @default(0) // Higher priority = higher privilege (Super Admin=100, Admin=50, User=10)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  rolePermissions   RolePermission[]
+  userRoles         UserRole[]
+  folderPermissions FolderPermission[] @relation("FolderPermissionRole")
+  filePermissions   FilePermission[]   @relation("FilePermissionRole")
+  invitations       UserInvitation[]
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique // e.g. "users.manage", "assets.view", "settings.security"
+  name        String
+  category    String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  rolePermissions RolePermission[]
+
+  @@index([category])
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @db.Uuid
+  permissionId String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  roleId    String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@index([roleId])
+}
+
+model Department {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  adminUserId String?  @db.Uuid
+  quotaBytes  BigInt?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  adminUser         User?              @relation("DepartmentAdmin", fields: [adminUserId], references: [id], onDelete: SetNull)
+  members           DepartmentMember[]
+  folders           Folder[]
+  files             File[]
+  folderPermissions FolderPermission[] @relation("FolderPermissionDepartment")
+  filePermissions   FilePermission[]   @relation("FilePermissionDepartment")
+  invitations       UserInvitation[]
+
+  @@index([isActive])
+  @@index([adminUserId])
+}
+
+model DepartmentMember {
+  id           String   @id @default(uuid()) @db.Uuid
+  departmentId String   @db.Uuid
+  userId       String   @db.Uuid
+  isDeptAdmin  Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([departmentId, userId])
+  @@index([userId])
+}
+
+model Group {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members           GroupMember[]
+  folderPermissions FolderPermission[] @relation("FolderPermissionGroup")
+  filePermissions   FilePermission[]   @relation("FilePermissionGroup")
+}
+
+model GroupMember {
+  id        String   @id @default(uuid()) @db.Uuid
+  groupId   String   @db.Uuid
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([userId])
+}
+
+// ============================================================================
+// Folders, Files, Versions & Tags
+// ============================================================================
+
+model Folder {
+  id               String    @id @default(uuid()) @db.Uuid
+  name             String
+  description      String?
+  color            String    @default("blue")
+  parentId         String?   @db.Uuid
+  path             String    @default("/") // Materialized ancestor path e.g. "/uuid1/uuid2"
+  depth            Int       @default(0)
+  departmentId     String?   @db.Uuid
+  ownerId          String    @db.Uuid
+  quotaBytes       BigInt?
+  isDeleted        Boolean   @default(false)
+  deletedAt        DateTime?
+  deletedById      String?   @db.Uuid
+  scheduledPurgeAt DateTime?
+  originalParentId String?   @db.Uuid
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  parent         Folder?            @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
+  children       Folder[]           @relation("FolderHierarchy")
+  department     Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  owner          User               @relation("FolderOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  deletedBy      User?              @relation("FolderDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  files          File[]
+  permissions    FolderPermission[]
+  shareLinks     ShareLink[]
+  accessRequests AccessRequest[]
+  favorites      Favorite[]
+  uploadSessions UploadSession[]
+
+  @@index([parentId, isDeleted])
+  @@index([departmentId, isDeleted])
+  @@index([ownerId])
+  @@index([path])
+  @@index([isDeleted, scheduledPurgeAt])
+}
+
+model File {
+  id                   String           @id @default(uuid()) @db.Uuid
+  name                 String
+  extension            String
+  mimeType             String
+  detectedMimeType     String?
+  sizeBytes            BigInt
+  checksumSha256       String
+  storageKey           String
+  storageProviderId    String?          @db.Uuid
+  folderId             String?          @db.Uuid
+  departmentId         String?          @db.Uuid
+  ownerId              String           @db.Uuid
+  currentVersionNumber Int              @default(1)
+  description          String?
+  metadata             Json?
+  quarantineStatus     QuarantineStatus @default(CLEAN)
+  isDeleted            Boolean          @default(false)
+  deletedAt            DateTime?
+  deletedById          String?          @db.Uuid
+  scheduledPurgeAt     DateTime?
+  originalFolderId     String?          @db.Uuid
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  storageProvider StorageProvider? @relation(fields: [storageProviderId], references: [id], onDelete: SetNull)
+  folder          Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  department      Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  owner           User             @relation("FileOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  deletedBy       User?            @relation("FileDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  versions        FileVersion[]
+  permissions     FilePermission[]
+  shareLinks      ShareLink[]
+  accessRequests  AccessRequest[]
+  favorites       Favorite[]
+  tags            FileTag[]
+  recentActivities RecentActivity[]
+
+  @@index([folderId, isDeleted])
+  @@index([departmentId, isDeleted])
+  @@index([ownerId, isDeleted])
+  @@index([extension])
+  @@index([isDeleted, scheduledPurgeAt])
+  @@index([createdAt])
+}
+
+model FileVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  fileId        String   @db.Uuid
+  versionNumber Int
+  storageKey    String
+  sizeBytes     BigInt
+  checksumSha256 String
+  mimeType      String
+  notes         String?
+  metadata      Json?
+  uploadedById  String   @db.Uuid
+  createdAt     DateTime @default(now())
+
+  file       File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  uploadedBy User @relation("VersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([fileId, versionNumber])
+  @@index([fileId, createdAt])
+  @@index([uploadedById])
+}
+
+model Tag {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique
+  color     String    @default("neutral")
+  createdAt DateTime  @default(now())
+  files     FileTag[]
+}
+
+model FileTag {
+  id        String   @id @default(uuid()) @db.Uuid
+  fileId    String   @db.Uuid
+  tagId     String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  file File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, tagId])
+  @@index([tagId])
+}
+
+// ============================================================================
+// Granular Permissions, Sharing & Access Requests
+// ============================================================================
+
+model FolderPermission {
+  id                String             @id @default(uuid()) @db.Uuid
+  folderId          String             @db.Uuid
+  userId            String?            @db.Uuid
+  departmentId      String?            @db.Uuid
+  groupId           String?            @db.Uuid
+  roleId            String?            @db.Uuid
+  effect            PermissionEffect   @default(ALLOW)
+  actions           PermissionAction[]
+  inheritToChildren Boolean            @default(true)
+  expiresAt         DateTime?
+  grantedById       String             @db.Uuid
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  folder     Folder      @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  user       User?       @relation("FolderPermissionUser", fields: [userId], references: [id], onDelete: Cascade)
+  department Department? @relation("FolderPermissionDepartment", fields: [departmentId], references: [id], onDelete: Cascade)
+  group      Group?      @relation("FolderPermissionGroup", fields: [groupId], references: [id], onDelete: Cascade)
+  role       Role?       @relation("FolderPermissionRole", fields: [roleId], references: [id], onDelete: Cascade)
+  grantedBy  User        @relation("FolderPermissionGrantor", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@index([folderId])
+  @@index([userId])
+  @@index([departmentId])
+  @@index([groupId])
+  @@index([roleId])
+  @@index([expiresAt])
+}
+
+model FilePermission {
+  id           String             @id @default(uuid()) @db.Uuid
+  fileId       String             @db.Uuid
+  userId       String?            @db.Uuid
+  departmentId String?            @db.Uuid
+  groupId      String?            @db.Uuid
+  roleId       String?            @db.Uuid
+  effect       PermissionEffect   @default(ALLOW)
+  actions      PermissionAction[]
+  expiresAt    DateTime?
+  grantedById  String             @db.Uuid
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  file       File        @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  user       User?       @relation("FilePermissionUser", fields: [userId], references: [id], onDelete: Cascade)
+  department Department? @relation("FilePermissionDepartment", fields: [departmentId], references: [id], onDelete: Cascade)
+  group      Group?      @relation("FilePermissionGroup", fields: [groupId], references: [id], onDelete: Cascade)
+  role       Role?       @relation("FilePermissionRole", fields: [roleId], references: [id], onDelete: Cascade)
+  grantedBy  User        @relation("FilePermissionGrantor", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@index([fileId])
+  @@index([userId])
+  @@index([departmentId])
+  @@index([groupId])
+  @@index([roleId])
+  @@index([expiresAt])
+}
+
+model ShareLink {
+  id             String    @id @default(uuid()) @db.Uuid
+  tokenHash      String    @unique
+  tokenPrefix    String
+  isExternal     Boolean   @default(false)
+  folderId       String?   @db.Uuid
+  fileId         String?   @db.Uuid
+  createdById    String    @db.Uuid
+  passwordHash   String?
+  allowPreview   Boolean   @default(true)
+  allowDownload  Boolean   @default(true)
+  maxDownloads   Int?
+  downloadCount  Int       @default(0)
+  accessCount    Int       @default(0)
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  lastAccessedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  folder    Folder? @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  file      File?   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("ShareLinkCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([folderId])
+  @@index([fileId])
+  @@index([createdById])
+  @@index([expiresAt])
+}
+
+model AccessRequest {
+  id               String              @id @default(uuid()) @db.Uuid
+  requesterId      String              @db.Uuid
+  resourceType     ResourceType
+  folderId         String?             @db.Uuid
+  fileId           String?             @db.Uuid
+  requestedActions PermissionAction[]
+  reason           String?
+  status           AccessRequestStatus @default(PENDING)
+  reviewedById     String?             @db.Uuid
+  reviewedAt       DateTime?
+  reviewNote       String?
+  expiresAt        DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  requester  User    @relation("AccessRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  reviewedBy User?   @relation("AccessReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  folder     Folder? @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  file       File?   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([requesterId, status])
+  @@index([status, createdAt])
+  @@index([folderId])
+  @@index([fileId])
+}
+
+// ============================================================================
+// User Activity, Favorites, Audit & Notifications
+// ============================================================================
+
+model Favorite {
+  id           String       @id @default(uuid()) @db.Uuid
+  userId       String       @db.Uuid
+  resourceType ResourceType
+  folderId     String?      @db.Uuid
+  fileId       String?      @db.Uuid
+  createdAt    DateTime     @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder Folder? @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  file   File?   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, folderId])
+  @@unique([userId, fileId])
+  @@index([userId, createdAt])
+}
+
+model RecentActivity {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  fileId     String   @db.Uuid
+  actionType String   // VIEWED | DOWNLOADED | UPLOADED
+  occurredAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  file File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([userId, actionType, occurredAt])
+  @@index([fileId])
+}
+
+model AuditLog {
+  id           String       @id @default(uuid()) @db.Uuid
+  actorId      String?      @db.Uuid
+  action       String
+  resourceType ResourceType
+  resourceId   String?
+  description  String
+  ipAddress    String?
+  userAgent    String?
+  status       AuditStatus  @default(SUCCESS)
+  beforeValue  Json?
+  afterValue   Json?
+  metadata     Json?
+  createdAt    DateTime     @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+}
+
+model Notification {
+  id          String           @id @default(uuid()) @db.Uuid
+  userId      String           @db.Uuid
+  type        NotificationType
+  title       String
+  message     String
+  resourceUrl String?
+  isRead      Boolean          @default(false)
+  readAt      DateTime?
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model NotificationPreference {
+  id                   String   @id @default(uuid()) @db.Uuid
+  userId               String   @unique @db.Uuid
+  inAppEnabled         Boolean  @default(true)
+  emailEnabled         Boolean  @default(false)
+  onFolderAssigned     Boolean  @default(true)
+  onFileShared         Boolean  @default(true)
+  onAccessRequest      Boolean  @default(true)
+  onPermissionChanged  Boolean  @default(true)
+  onStorageThreshold   Boolean  @default(true)
+  onUploadCompleted    Boolean  @default(true)
+  onSecurityAlert      Boolean  @default(true)
+  updatedAt            DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================================
+// Storage, Quotas, Multipart Uploads & Settings
+// ============================================================================
+
+model StorageProvider {
+  id        String              @id @default(uuid()) @db.Uuid
+  name      String              @unique
+  type      StorageProviderType
+  isDefault Boolean             @default(false)
+  isActive  Boolean             @default(true)
+  config    Json                // Non-secret config; secrets live in env or encrypted fields
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  files          File[]
+  uploadSessions UploadSession[]
+}
+
+model StorageQuota {
+  id                 String          @id @default(uuid()) @db.Uuid
+  targetType         QuotaTargetType
+  targetId           String?         @db.Uuid // null for ORGANIZATION
+  limitBytes         BigInt
+  warningThresholdPct Int            @default(85)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@unique([targetType, targetId])
+}
+
+model UploadSession {
+  id                String              @id @default(uuid()) @db.Uuid
+  userId            String              @db.Uuid
+  folderId          String?             @db.Uuid
+  storageProviderId String?             @db.Uuid
+  fileName          String
+  mimeType          String
+  totalSizeBytes    BigInt
+  uploadedBytes     BigInt              @default(0)
+  storageKey        String
+  externalUploadId  String?
+  status            UploadSessionStatus @default(INITIATED)
+  expiresAt         DateTime
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder          Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  storageProvider StorageProvider? @relation(fields: [storageProviderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([expiresAt])
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  category    String   // general | appearance | storage | security | email
+  value       Json
+  isEncrypted Boolean  @default(false)
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation("SettingUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([category])
+}
