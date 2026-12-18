@@ -22,9 +22,17 @@ function createPrismaClient(): PrismaClient {
   });
 }
 
-export const prisma: PrismaClient =
-  globalForPrisma.__prisma ?? createPrismaClient();
-
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.__prisma = prisma;
+function getOrCreatePrismaClient(): PrismaClient {
+  if (!globalForPrisma.__prisma) {
+    globalForPrisma.__prisma = createPrismaClient();
+  }
+  return globalForPrisma.__prisma;
 }
+
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop) {
+    const client = getOrCreatePrismaClient();
+    const value = Reflect.get(client, prop, client);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});
