@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { requirePageAuth } from "@/lib/auth/session";
 import { prisma } from "@/lib/database/prisma";
-import { buildAccessibleFolderWhere } from "@/lib/permissions/evaluator";
+import { listAccessibleFilesPage } from "@/lib/services/file-list-service";
 import { Skeleton } from "@/components/base/skeleton/skeleton";
 import { AssetsTableClient } from "@/features/assets/assets-table-client";
 
@@ -12,24 +12,14 @@ export const metadata: Metadata = {
 
 async function AllAssetsContent() {
   const { ctx } = await requirePageAuth();
-  const folderWhere = await buildAccessibleFolderWhere(ctx);
 
-  const [departments, folders] = await Promise.all([
-    prisma.department.findMany({
-      where: {
-        isActive: true,
-        ...(ctx.isSuperAdmin
-          ? {}
-          : { id: { in: [...new Set([...ctx.departmentIds, ...ctx.managedDepartmentIds])] } }),
-      },
-      orderBy: { name: "asc" },
-      select: { id: true, name: true },
-    }),
+  const [folders, initialData] = await Promise.all([
     prisma.folder.findMany({
-      where: { ...folderWhere, isDeleted: false },
+      where: { isDeleted: false },
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),
+    listAccessibleFilesPage(ctx, { scope: "all", page: 1, pageSize: 15 }),
   ]);
 
   return (
@@ -37,8 +27,9 @@ async function AllAssetsContent() {
       title="All Assets"
       description="Search, filter, preview, download, and manage authorized enterprise files."
       scope="all"
-      departments={departments}
+      departments={[]}
       folders={folders}
+      initialData={initialData}
     />
   );
 }

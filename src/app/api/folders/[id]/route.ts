@@ -6,8 +6,8 @@ import { extractRequestMeta, recordAuditLog } from "@/lib/audit/logger";
 import { handleApiError, jsonError, jsonOk } from "@/lib/http/api-response";
 import {
   authorizeFolder,
-  evaluateFilePermissions,
   evaluateFolderPermissions,
+  getAllowedFileActions,
 } from "@/lib/permissions/evaluator";
 import {
   createFolder,
@@ -80,25 +80,20 @@ export async function GET(
       }),
     ]);
 
-    const files = [];
-    for (const f of rawFiles) {
-      const evalFile = await evaluateFilePermissions(ctx, f.id);
-      if (!evalFile.allowedActions.has("VIEW")) continue;
-      files.push({
-        id: f.id,
-        name: f.name,
-        extension: f.extension,
-        mimeType: f.mimeType,
-        sizeBytes: Number(f.sizeBytes),
-        currentVersionNumber: f.currentVersionNumber,
-        ownerName: f.owner.name,
-        departmentName: f.department?.name ?? null,
-        isFavorite: f.favorites.length > 0,
-        createdAt: f.createdAt.toISOString(),
-        updatedAt: f.updatedAt.toISOString(),
-        allowedActions: [...evalFile.allowedActions],
-      });
-    }
+    const files = rawFiles.map((f) => ({
+      id: f.id,
+      name: f.name,
+      extension: f.extension,
+      mimeType: f.mimeType,
+      sizeBytes: Number(f.sizeBytes),
+      currentVersionNumber: f.currentVersionNumber,
+      ownerName: f.owner.name,
+      departmentName: f.department?.name ?? null,
+      isFavorite: f.favorites.length > 0,
+      createdAt: f.createdAt.toISOString(),
+      updatedAt: f.updatedAt.toISOString(),
+      allowedActions: getAllowedFileActions(ctx, f.ownerId),
+    }));
 
     return jsonOk({
       folder: {

@@ -8,6 +8,7 @@ import { loadSettingsSnapshot } from "@/features/settings/settings-service";
 import { handleApiError, jsonError, jsonOk } from "@/lib/http/api-response";
 import { requireSystemPermission } from "@/lib/permissions/evaluator";
 import { encryptString } from "@/lib/security/crypto";
+import { invalidateBrandingCache } from "@/lib/services/branding-cache";
 
 const generalSchema = z.object({
   category: z.literal("general"),
@@ -96,6 +97,7 @@ export async function PATCH(request: NextRequest) {
           updatedById: user.id,
         },
       });
+      invalidateBrandingCache();
     } else if (parsed.category === "storage") {
       const normalized = {
         activeProvider: parsed.activeProvider,

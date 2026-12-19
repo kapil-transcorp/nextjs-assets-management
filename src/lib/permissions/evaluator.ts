@@ -67,17 +67,35 @@ const WORKSPACE_FILE_MEMBER_ACTIONS: PermissionAction[] = [
   "COPY",
 ];
 
-export async function getUserSecurityContext(
+export interface UserAuthProfile {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  employeeId: string | null;
+  designation: string | null;
+  isActive: boolean;
+  deletedAt: Date | null;
+  twoFactorEnabled: boolean;
+  sessionVersion: number;
+}
+
+export async function getUserSecurityContextWithProfile(
   userId: string,
-): Promise<UserSecurityContext | null> {
+): Promise<{ profile: UserAuthProfile; ctx: UserSecurityContext } | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
       id: true,
       email: true,
       name: true,
+      avatarUrl: true,
+      employeeId: true,
+      designation: true,
       isActive: true,
       deletedAt: true,
+      twoFactorEnabled: true,
+      sessionVersion: true,
       userRoles: {
         select: {
           role: {
@@ -95,20 +113,6 @@ export async function getUserSecurityContext(
             },
           },
         },
-      },
-      departmentMemberships: {
-        select: {
-          departmentId: true,
-          isDeptAdmin: true,
-          department: { select: { isActive: true } },
-        },
-      },
-      managedDepartments: {
-        where: { isActive: true },
-        select: { id: true },
-      },
-      groupMemberships: {
-        select: { groupId: true },
       },
     },
   });
@@ -133,35 +137,65 @@ export async function getUserSecurityContext(
     }
   }
 
-  const departmentIds: string[] = [];
-  const managedSet = new Set<string>(user.managedDepartments.map((d) => d.id));
-  for (const dm of user.departmentMemberships) {
-    if (dm.department.isActive) {
-      departmentIds.push(dm.departmentId);
-      if (dm.isDeptAdmin) {
-        managedSet.add(dm.departmentId);
-      }
-    }
-  }
-
   const isSuperAdmin = roleSlugs.includes(SYSTEM_ROLE_SLUGS.SUPER_ADMIN);
   const isAdmin = isSuperAdmin || roleSlugs.includes(SYSTEM_ROLE_SLUGS.ADMIN);
 
   return {
-    userId: user.id,
-    email: user.email,
-    name: user.name,
-    isActive: user.isActive,
-    isSuperAdmin,
-    isAdmin,
-    maxRolePriority,
-    roleIds,
-    roleSlugs,
-    systemPermissions,
-    departmentIds,
-    managedDepartmentIds: [...managedSet],
-    groupIds: user.groupMemberships.map((gm) => gm.groupId),
+    profile: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      avatarUrl: user.avatarUrl,
+      employeeId: user.employeeId,
+      designation: user.designation,
+      isActive: user.isActive,
+      deletedAt: user.deletedAt,
+      twoFactorEnabled: user.twoFactorEnabled,
+      sessionVersion: user.sessionVersion,
+    },
+    ctx: {
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      isActive: user.isActive,
+      isSuperAdmin,
+      isAdmin,
+      maxRolePriority,
+      roleIds,
+      roleSlugs,
+      systemPermissions,
+      departmentIds: [],
+      managedDepartmentIds: [],
+      groupIds: [],
+    },
   };
+}
+
+export async function getUserSecurityContext(
+  userId: string,
+): Promise<UserSecurityContext | null> {
+  const res = await getUserSecurityContextWithProfile(userId);
+  return res?.ctx ?? null;
+}
+
+export function getAllowedFolderActions(
+  ctx: UserSecurityContext,
+  ownerId: string,
+): PermissionAction[] {
+  if (ctx.isSuperAdmin || ctx.isAdmin || ownerId === ctx.userId) {
+    return ALL_RESOURCE_ACTIONS;
+  }
+  return WORKSPACE_FOLDER_MEMBER_ACTIONS;
+}
+
+export function getAllowedFileActions(
+  ctx: UserSecurityContext,
+  ownerId: string,
+): PermissionAction[] {
+  if (ctx.isSuperAdmin || ctx.isAdmin || ownerId === ctx.userId) {
+    return ALL_RESOURCE_ACTIONS;
+  }
+  return WORKSPACE_FILE_MEMBER_ACTIONS;
 }
 
 export function hasSystemPermission(

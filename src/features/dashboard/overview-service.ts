@@ -118,46 +118,20 @@ export async function getDashboardOverviewData(
   ]);
 
   const [
-    totalAssets,
     totalFolders,
     totalUsers,
-    fileStorageAgg,
     versionStorageAgg,
-    orgQuota,
-    filesUploadedThisMonth,
-    myUploadsCount,
     accessibleFiles,
     recentUploads,
     recentFolders,
     recentActivities,
     auditLogs,
   ] = await Promise.all([
-    prisma.file.count({ where: { ...filePermWhere, isDeleted: false } }),
     prisma.folder.count({ where: { ...folderPermWhere, isDeleted: false } }),
     prisma.user.count({ where: { deletedAt: null, isActive: true } }),
-    prisma.file.aggregate({
-      where: { ...filePermWhere, isDeleted: false },
-      _sum: { sizeBytes: true },
-    }),
     prisma.fileVersion.aggregate({
       where: { file: { ...filePermWhere } },
       _sum: { sizeBytes: true },
-    }),
-    prisma.storageQuota.findFirst({
-      where: { targetType: "ORGANIZATION", targetId: null },
-    }),
-    prisma.file.count({
-      where: {
-        ...filePermWhere,
-        isDeleted: false,
-        createdAt: { gte: monthStart },
-      },
-    }),
-    prisma.file.count({
-      where: {
-        ownerId: user.id,
-        isDeleted: false,
-      },
     }),
     prisma.file.findMany({
       where: { ...filePermWhere, isDeleted: false },
@@ -166,7 +140,7 @@ export async function getDashboardOverviewData(
         extension: true,
         sizeBytes: true,
         createdAt: true,
-        department: { select: { name: true } },
+        ownerId: true,
       },
     }),
     prisma.file.findMany({
@@ -200,6 +174,8 @@ export async function getDashboardOverviewData(
         occurredAt: { gte: fromDate, lte: toDate },
         file: { ...filePermWhere, isDeleted: false },
       },
+      orderBy: { occurredAt: "desc" },
+      take: 250,
       select: {
         fileId: true,
         actionType: true,
@@ -223,14 +199,24 @@ export async function getDashboardOverviewData(
       },
     }),
   ]);
+
+  let totalFileBytes = 0;
+  let filesUploadedThisMonth = 0;
+  let myUploadsCount = 0;
+  for (const f of accessibleFiles) {
+    totalFileBytes += Number(f.sizeBytes);
+    if (f.createdAt >= monthStart) filesUploadedThisMonth += 1;
+    if (f.ownerId === user.id) myUploadsCount += 1;
+  }
+  const totalAssets = accessibleFiles.length;
   const totalDepartments = 0;
 
   const totalStorageUsedBytes = Math.max(
-    Number(fileStorageAgg._sum.sizeBytes ?? 0),
+    totalFileBytes,
     Number(versionStorageAgg._sum.sizeBytes ?? 0),
   );
   const quotaBytes = Number(
-    orgQuota?.limitBytes ?? BigInt(100) * BigInt(1024) * BigInt(1024) * BigInt(1024),
+    BigInt(100) * BigInt(1024) * BigInt(1024) * BigInt(1024),
   );
   const availableStorageBytes = Math.max(0, quotaBytes - totalStorageUsedBytes);
 
@@ -305,20 +291,14 @@ export async function getDashboardOverviewData(
 
   // Distribution by file category
   const typeMap = new Map<string, { count: number; sizeBytes: number }>();
-  const deptMap = new Map<string, { sizeBytes: number; fileCount: number }>();
   for (const f of accessibleFiles) {
     const ext = f.extension.toUpperCase() || "OTHER";
     const t = typeMap.get(ext) ?? { count: 0, sizeBytes: 0 };
     t.count += 1;
     t.sizeBytes += Number(f.sizeBytes);
     typeMap.set(ext, t);
-
-    const deptName = f.department?.name || "Unassigned";
-    const d = deptMap.get(deptName) ?? { sizeBytes: 0, fileCount: 0 };
-    d.sizeBytes += Number(f.sizeBytes);
-    d.fileCount += 1;
-    deptMap.set(deptName, d);
   }
+  const deptMap = new Map<string, { sizeBytes: number; fileCount: number }>();
 
   const role: "Super Admin" | "Admin" | "User" = ctx.isSuperAdmin
     ? "Super Admin"

@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { requirePageAuth } from "@/lib/auth/session";
-import { prisma } from "@/lib/database/prisma";
 import { Skeleton } from "@/components/base/skeleton/skeleton";
 import { FoldersClient } from "@/features/folders/folders-client";
 
@@ -14,19 +13,8 @@ async function FolderDetailContent({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const [{ ctx }, { id }] = await Promise.all([requirePageAuth(), params]);
-  const departments = await prisma.department.findMany({
-    where: {
-      isActive: true,
-      ...(ctx.isSuperAdmin
-        ? {}
-        : { id: { in: [...new Set([...ctx.departmentIds, ...ctx.managedDepartmentIds])] } }),
-    },
-    orderBy: { name: "asc" },
-    select: { id: true, name: true },
-  });
-
-  return <FoldersClient currentFolderId={id} departments={departments} />;
+  const [, { id }] = await Promise.all([requirePageAuth(), params]);
+  return <FoldersClient currentFolderId={id} departments={[]} />;
 }
 
 export default function FolderDetailPage(props: {

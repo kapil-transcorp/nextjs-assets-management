@@ -8,9 +8,8 @@ import { handleApiError, jsonOk } from "@/lib/http/api-response";
 import {
   authorizeFile,
   authorizeFolder,
-  buildAccessibleFileWhere,
-  evaluateFilePermissions,
 } from "@/lib/permissions/evaluator";
+import { listAccessibleFilesPage } from "@/lib/services/file-list-service";
 import { getStorageProvider } from "@/lib/storage";
 import {
   getStoragePolicy,
@@ -20,117 +19,21 @@ import {
 
 export async function GET(request: NextRequest) {
   try {
-    const { user, ctx } = await requireApiAuth();
+    const { ctx } = await requireApiAuth();
     const sp = request.nextUrl.searchParams;
 
-    const scope = sp.get("scope") || "all"; // all | my-files | recent | favorites
-    const search = (sp.get("search") || "").trim();
-    const extension = (sp.get("extension") || "").trim().toLowerCase();
-    const folderId = sp.get("folderId") || "";
-    const sortBy = sp.get("sortBy") || "updatedAt";
-    const sortDir = sp.get("sortDir") === "asc" ? "asc" : "desc";
-    const page = Math.max(1, Number(sp.get("page") || 1));
-    const pageSize = Math.min(50, Math.max(1, Number(sp.get("pageSize") || 15)));
-
-    const permWhere = await buildAccessibleFileWhere(ctx);
-
-    let scopeWhere: Record<string, unknown> = {};
-    if (scope === "my-files") {
-      scopeWhere = { ownerId: user.id };
-    } else if (scope === "favorites") {
-      scopeWhere = { favorites: { some: { userId: user.id } } };
-    } else if (scope === "recent") {
-      scopeWhere = { recentActivities: { some: { userId: user.id } } };
-    }
-
-    const searchWhere = search
-      ? {
-          OR: [
-            { name: { contains: search, mode: "insensitive" as const } },
-            { description: { contains: search, mode: "insensitive" as const } },
-            { extension: { contains: search, mode: "insensitive" as const } },
-            {
-              tags: {
-                some: {
-                  tag: { name: { contains: search, mode: "insensitive" as const } },
-                },
-              },
-            },
-          ],
-        }
-      : {};
-
-    const where = {
-      ...permWhere,
-      ...scopeWhere,
-      ...searchWhere,
-      isDeleted: false,
-      ...(extension ? { extension } : {}),
-      ...(folderId ? { folderId } : {}),
-    };
-
-    const orderBy =
-      sortBy === "name"
-        ? { name: sortDir as "asc" | "desc" }
-        : sortBy === "sizeBytes"
-          ? { sizeBytes: sortDir as "asc" | "desc" }
-          : sortBy === "createdAt"
-            ? { createdAt: sortDir as "asc" | "desc" }
-            : { updatedAt: sortDir as "asc" | "desc" };
-
-    const [total, rawFiles] = await Promise.all([
-      prisma.file.count({ where }),
-      prisma.file.findMany({
-        where,
-        orderBy,
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-        include: {
-          owner: { select: { id: true, name: true, email: true } },
-          folder: { select: { id: true, name: true } },
-          department: { select: { id: true, name: true } },
-          favorites: { where: { userId: user.id }, select: { id: true } },
-          tags: { include: { tag: { select: { id: true, name: true, color: true } } } },
-        },
-      }),
-    ]);
-
-    const files = [];
-    for (const f of rawFiles) {
-      const evalRes = await evaluateFilePermissions(ctx, f.id);
-      const accessStatus = f.ownerId === user.id ? "Owner" : "Workspace";
-
-      files.push({
-        id: f.id,
-        name: f.name,
-        extension: f.extension,
-        mimeType: f.mimeType,
-        sizeBytes: Number(f.sizeBytes),
-        currentVersionNumber: f.currentVersionNumber,
-        folderId: f.folder?.id ?? null,
-        folderName: f.folder?.name ?? "Root",
-        departmentId: f.department?.id ?? null,
-        departmentName: f.department?.name ?? null,
-        ownerId: f.owner.id,
-        ownerName: f.owner.name,
-        accessStatus,
-        isFavorite: f.favorites.length > 0,
-        tags: f.tags.map((t) => t.tag),
-        createdAt: f.createdAt.toISOString(),
-        updatedAt: f.updatedAt.toISOString(),
-        allowedActions: [...evalRes.allowedActions],
-      });
-    }
-
-    return jsonOk({
-      files,
-      pagination: {
-        page,
-        pageSize,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / pageSize)),
-      },
+    const result = await listAccessibleFilesPage(ctx, {
+      scope: sp.get("scope") || "all",
+      search: sp.get("search") || "",
+      extension: sp.get("extension") || "",
+      folderId: sp.get("folderId") || "",
+      sortBy: sp.get("sortBy") || "updatedAt",
+      sortDir: sp.get("sortDir") === "asc" ? "asc" : "desc",
+      page: Number(sp.get("page") || 1),
+      pageSize: Number(sp.get("pageSize") || 15),
     });
+
+    return jsonOk(result);
   } catch (error) {
     return handleApiError(error);
   }

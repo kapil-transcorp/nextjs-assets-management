@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   RiDeleteBinLine,
@@ -99,16 +99,27 @@ function getColorTokens(colorKey: string) {
 export function FoldersClient({
   currentFolderId = null,
   departments,
+  initialTreeFolders,
 }: {
   currentFolderId?: string | null;
   departments: DepartmentOption[];
+  initialTreeFolders?: FolderSummary[];
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const [loading, setLoading] = useState(true);
-  const [treeFolders, setTreeFolders] = useState<FolderSummary[]>([]);
-  const [folders, setFolders] = useState<FolderSummary[]>([]);
+  const hasInitialRoot = !currentFolderId && initialTreeFolders !== undefined;
+  const skippedInitialLoadRef = useRef(hasInitialRoot);
+
+  const [loading, setLoading] = useState(!hasInitialRoot);
+  const [treeFolders, setTreeFolders] = useState<FolderSummary[]>(
+    initialTreeFolders ?? [],
+  );
+  const [folders, setFolders] = useState<FolderSummary[]>(
+    hasInitialRoot
+      ? (initialTreeFolders ?? []).filter((f) => f.parentId === null)
+      : [],
+  );
   const [currentFolder, setCurrentFolder] =
     useState<FolderDetailResponse["folder"] | null>(null);
   const [breadcrumbs, setBreadcrumbs] = useState<{ id: string; name: string }[]>([]);
@@ -177,17 +188,12 @@ export function FoldersClient({
           router.push("/dashboard/folders");
         }
       } else {
-        const [treeRes, rootRes] = await Promise.all([
-          treeReq,
-          fetch(`/api/folders?parentId=root&sortBy=${sortBy}`),
-        ]);
+        const treeRes = await treeReq;
         if (treeRes.ok) {
           const td = await treeRes.json();
-          setTreeFolders(td.folders ?? []);
-        }
-        if (rootRes.ok) {
-          const rd = await rootRes.json();
-          setFolders(rd.folders ?? []);
+          const all: FolderSummary[] = td.folders ?? [];
+          setTreeFolders(all);
+          setFolders(all.filter((f) => f.parentId === null));
           setCurrentFolder(null);
           setBreadcrumbs([]);
           setFiles([]);
@@ -196,9 +202,13 @@ export function FoldersClient({
     } finally {
       setLoading(false);
     }
-  }, [currentFolderId, router, sortBy]);
+  }, [currentFolderId, router]);
 
   useEffect(() => {
+    if (skippedInitialLoadRef.current) {
+      skippedInitialLoadRef.current = false;
+      return;
+    }
     void loadData();
   }, [loadData]);
 

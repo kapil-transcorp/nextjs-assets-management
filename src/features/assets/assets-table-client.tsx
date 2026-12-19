@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   RiDeleteBinLine,
@@ -89,6 +89,15 @@ export interface AssetsTableClientProps {
   departments: { id: string; name: string }[];
   folders: { id: string; name: string }[];
   allowUpload?: boolean;
+  initialData?: {
+    files: AssetRow[];
+    pagination: {
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+    };
+  };
 }
 
 export function AssetsTableClient({
@@ -98,16 +107,23 @@ export function AssetsTableClient({
   departments: _departments,
   folders,
   allowUpload = true,
+  initialData,
 }: AssetsTableClientProps) {
   void _departments;
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const [files, setFiles] = useState<AssetRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
+  const skippedInitialFetchRef = useRef(Boolean(initialData));
+
+  const [files, setFiles] = useState<AssetRow[]>(initialData?.files ?? []);
+  const [loading, setLoading] = useState(!initialData);
+  const [page, setPage] = useState(initialData?.pagination.page ?? 1);
+  const [totalPages, setTotalPages] = useState(
+    initialData?.pagination.totalPages ?? 1,
+  );
+  const [totalCount, setTotalCount] = useState(
+    initialData?.pagination.total ?? 0,
+  );
 
   const [search, setSearch] = useState("");
   const [extensionFilter, setExtensionFilter] = useState("all");
@@ -169,6 +185,10 @@ export function AssetsTableClient({
   }, [scope, page, sortBy, sortDir, search, extensionFilter, departmentFilter]);
 
   useEffect(() => {
+    if (skippedInitialFetchRef.current) {
+      skippedInitialFetchRef.current = false;
+      return;
+    }
     const t = window.setTimeout(() => {
       void fetchFiles();
     }, 150);

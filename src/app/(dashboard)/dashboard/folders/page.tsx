@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { requirePageAuth } from "@/lib/auth/session";
-import { prisma } from "@/lib/database/prisma";
+import { listAccessibleFolders } from "@/lib/services/folder-service";
 import { Skeleton } from "@/components/base/skeleton/skeleton";
 import { FoldersClient } from "@/features/folders/folders-client";
 
@@ -11,18 +11,14 @@ export const metadata: Metadata = {
 
 async function FoldersContent() {
   const { ctx } = await requirePageAuth();
-  const departments = await prisma.department.findMany({
-    where: {
-      isActive: true,
-      ...(ctx.isSuperAdmin
-        ? {}
-        : { id: { in: [...new Set([...ctx.departmentIds, ...ctx.managedDepartmentIds])] } }),
-    },
-    orderBy: { name: "asc" },
-    select: { id: true, name: true },
-  });
+  const initialTreeFolders = await listAccessibleFolders(ctx, { tree: true });
 
-  return <FoldersClient departments={departments} />;
+  return (
+    <FoldersClient
+      departments={[]}
+      initialTreeFolders={initialTreeFolders}
+    />
+  );
 }
 
 export default function FoldersPage() {

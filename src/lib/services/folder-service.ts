@@ -3,7 +3,7 @@ import { prisma } from "@/lib/database/prisma";
 import {
   authorizeFolder,
   buildAccessibleFolderWhere,
-  evaluateFolderPermissions,
+  getAllowedFolderActions,
   type UserSecurityContext,
 } from "@/lib/permissions/evaluator";
 import { getStoragePolicy } from "@/lib/storage/file-security";
@@ -75,20 +75,29 @@ export async function listAccessibleFolders(
           children: { where: { isDeleted: false } },
         },
       },
-      files: {
-        where: { isDeleted: false },
-        select: { sizeBytes: true },
-      },
     },
   });
 
+  const folderIds = folders.map((f) => f.id);
+  const sizeSums =
+    folderIds.length > 0
+      ? await prisma.file.groupBy({
+          by: ["folderId"],
+          where: { folderId: { in: folderIds }, isDeleted: false },
+          _sum: { sizeBytes: true },
+        })
+      : [];
+  const sizeByFolderId = new Map<string, number>();
+  for (const row of sizeSums) {
+    if (row.folderId) {
+      sizeByFolderId.set(row.folderId, Number(row._sum.sizeBytes ?? 0));
+    }
+  }
+
   const results: FolderSummary[] = [];
   for (const f of folders) {
-    const evalRes = await evaluateFolderPermissions(ctx, f.id);
-    const totalStorageBytes = f.files.reduce(
-      (sum, file) => sum + Number(file.sizeBytes),
-      0,
-    );
+    const allowedActions = getAllowedFolderActions(ctx, f.ownerId);
+    const totalStorageBytes = sizeByFolderId.get(f.id) ?? 0;
 
     results.push({
       id: f.id,
@@ -107,7 +116,7 @@ export async function listAccessibleFolders(
       isFavorite: f.favorites.length > 0,
       createdAt: f.createdAt.toISOString(),
       updatedAt: f.updatedAt.toISOString(),
-      allowedActions: [...evalRes.allowedActions],
+      allowedActions,
     });
   }
 

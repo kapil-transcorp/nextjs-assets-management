@@ -1,10 +1,11 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/auth";
-import { prisma } from "@/lib/database/prisma";
 import {
-  getUserSecurityContext,
+  getUserSecurityContextWithProfile,
   type UserSecurityContext,
 } from "@/lib/permissions/evaluator";
+import { getCachedBrandingState } from "@/lib/services/branding-cache";
 
 export class MaintenanceModeError extends Error {
   status = 503;
@@ -20,26 +21,11 @@ async function getMaintenanceState(): Promise<{
   enabled: boolean;
   message?: string;
 }> {
-  try {
-    const setting = await prisma.systemSetting.findUnique({
-      where: { key: "general.branding" },
-      select: { value: true },
-    });
-    if (setting?.value && typeof setting.value === "object") {
-      const val = setting.value as Record<string, unknown>;
-      return {
-        enabled: Boolean(val.maintenanceMode),
-        message:
-          typeof val.maintenanceMessage === "string" &&
-          val.maintenanceMessage.trim()
-            ? val.maintenanceMessage.trim()
-            : undefined,
-      };
-    }
-  } catch {
-    // Allow boot/test fallback
-  }
-  return { enabled: false };
+  const branding = await getCachedBrandingState();
+  return {
+    enabled: branding.maintenanceMode,
+    message: branding.maintenanceMessage,
+  };
 }
 
 export interface AuthenticatedSession {
@@ -56,10 +42,10 @@ export interface AuthenticatedSession {
   ctx: UserSecurityContext;
 }
 
-export async function getSessionAuth(): Promise<{
+export const getSessionAuth = cache(async (): Promise<{
   status: "authenticated" | "unauthenticated" | "expired";
   data: AuthenticatedSession | null;
-}> {
+}> => {
   const session = await auth();
   if (!session?.user?.id) {
     return { status: "unauthenticated", data: null };
@@ -72,53 +58,35 @@ export async function getSessionAuth(): Promise<{
     return { status: "expired", data: null };
   }
 
-  const dbUser = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      avatarUrl: true,
-      employeeId: true,
-      designation: true,
-      isActive: true,
-      deletedAt: true,
-      twoFactorEnabled: true,
-      sessionVersion: true,
-    },
-  });
-
+  const resolved = await getUserSecurityContextWithProfile(session.user.id);
   if (
-    !dbUser ||
-    !dbUser.isActive ||
-    dbUser.deletedAt ||
-    dbUser.sessionVersion !== session.user.sessionVersion
+    !resolved ||
+    !resolved.profile.isActive ||
+    resolved.profile.deletedAt ||
+    resolved.profile.sessionVersion !== session.user.sessionVersion
   ) {
     return { status: "expired", data: null };
   }
 
-  const ctx = await getUserSecurityContext(dbUser.id);
-  if (!ctx) {
-    return { status: "expired", data: null };
-  }
+  const { profile, ctx } = resolved;
 
   return {
     status: "authenticated",
     data: {
       user: {
-        id: dbUser.id,
-        email: dbUser.email,
-        name: dbUser.name,
-        avatarUrl: dbUser.avatarUrl,
-        employeeId: dbUser.employeeId,
-        designation: dbUser.designation,
-        twoFactorEnabled: dbUser.twoFactorEnabled,
-        sessionVersion: dbUser.sessionVersion,
+        id: profile.id,
+        email: profile.email,
+        name: profile.name,
+        avatarUrl: profile.avatarUrl,
+        employeeId: profile.employeeId,
+        designation: profile.designation,
+        twoFactorEnabled: profile.twoFactorEnabled,
+        sessionVersion: profile.sessionVersion,
       },
       ctx,
     },
   };
-}
+});
 
 export class UnauthenticatedError extends Error {
   status = 401;

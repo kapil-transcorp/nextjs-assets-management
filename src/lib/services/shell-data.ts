@@ -1,10 +1,6 @@
-import { prisma } from "@/lib/database/prisma";
 import type { AuthenticatedSession } from "@/lib/auth/session";
-import {
-  buildAccessibleFolderWhere,
-  hasSystemPermission,
-} from "@/lib/permissions/evaluator";
-import { DEFAULT_APP_NAME } from "@/config/constants";
+import { hasSystemPermission } from "@/lib/permissions/evaluator";
+import { getCachedBrandingState } from "@/lib/services/branding-cache";
 
 export interface ShellBranding {
   appName: string;
@@ -72,64 +68,7 @@ export async function getShellData(
     canManageSecuritySettings: hasSystemPermission(ctx, "settings.security"),
   };
 
-  const folderWhere = await buildAccessibleFolderWhere(ctx);
-
-  const [
-    brandingSetting,
-    fileSum,
-    versionSum,
-    orgQuota,
-    unreadCount,
-    recentNotifs,
-    pendingRequests,
-    topFolders,
-  ] = await Promise.all([
-    prisma.systemSetting.findUnique({ where: { key: "general.branding" } }),
-    prisma.file.aggregate({ _sum: { sizeBytes: true } }),
-    prisma.fileVersion.aggregate({ _sum: { sizeBytes: true } }),
-    prisma.storageQuota.findFirst({
-      where: { targetType: "ORGANIZATION", targetId: null },
-    }),
-    prisma.notification.count({
-      where: { userId: user.id, isRead: false },
-    }),
-    prisma.notification.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-      take: 8,
-      select: {
-        id: true,
-        type: true,
-        title: true,
-        message: true,
-        resourceUrl: true,
-        isRead: true,
-        createdAt: true,
-      },
-    }),
-    Promise.resolve(0),
-    prisma.folder.findMany({
-      where: {
-        ...folderWhere,
-        parentId: null,
-        isDeleted: false,
-      },
-      orderBy: { name: "asc" },
-      take: 6,
-      select: { id: true, name: true, color: true },
-    }),
-  ]);
-
-  const rawBranding =
-    (brandingSetting?.value as Record<string, unknown> | null) ?? {};
-
-  // Active file size is represented by current file or version sum; avoid double-counting v1
-  const totalVersionsBytes = Number(versionSum._sum.sizeBytes ?? 0);
-  const totalFilesBytes = Number(fileSum._sum.sizeBytes ?? 0);
-  const usedBytes = Math.max(totalVersionsBytes, totalFilesBytes);
-  const quotaBytes = Number(
-    orgQuota?.limitBytes ?? BigInt(100) * BigInt(1024) * BigInt(1024) * BigInt(1024),
-  );
+  const branding = await getCachedBrandingState();
 
   const primaryRole = ctx.isSuperAdmin
     ? "Super Admin"
@@ -147,29 +86,18 @@ export async function getShellData(
       primaryRole,
     },
     branding: {
-      appName:
-        typeof rawBranding.appName === "string" && rawBranding.appName.trim()
-          ? rawBranding.appName
-          : DEFAULT_APP_NAME,
-      organizationName:
-        typeof rawBranding.organizationName === "string" &&
-        rawBranding.organizationName.trim()
-          ? rawBranding.organizationName
-          : "Enterprise Corp",
-      logoUrl:
-        typeof rawBranding.logoUrl === "string" ? rawBranding.logoUrl : null,
+      appName: branding.appName,
+      organizationName: branding.organizationName,
+      logoUrl: branding.logoUrl,
     },
     capabilities,
     storage: {
-      usedBytes,
-      quotaBytes,
+      usedBytes: 0,
+      quotaBytes: 0,
     },
-    unreadNotificationsCount: unreadCount,
-    recentNotifications: recentNotifs.map((n) => ({
-      ...n,
-      createdAt: n.createdAt.toISOString(),
-    })),
-    pendingAccessRequestsCount: pendingRequests,
-    topFolders,
+    unreadNotificationsCount: 0,
+    recentNotifications: [],
+    pendingAccessRequestsCount: 0,
+    topFolders: [],
   };
 }

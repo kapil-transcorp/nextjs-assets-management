@@ -38,7 +38,14 @@ function createPrismaClient(
           idleTimeoutMillis: 500,
           allowExitOnIdle: true,
         }
-      : { connectionString },
+      : {
+          connectionString,
+          max: 5,
+          idleTimeoutMillis: 20000,
+          connectionTimeoutMillis: 10000,
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10000,
+        },
   );
   return new PrismaClient({
     adapter,
