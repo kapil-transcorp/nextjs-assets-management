@@ -54,7 +54,7 @@ export async function listAccessibleFilesPage(
   const extension = (options.extension || "").trim().toLowerCase();
   const folderId = options.folderId || "";
   const sortBy = options.sortBy || "updatedAt";
-  const sortDir = options.sortDir === "asc" ? "asc" : "desc";
+  const sortDir: "asc" | "desc" = options.sortDir === "asc" ? "asc" : "desc";
   const page = Math.max(1, options.page ?? 1);
   const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 15));
 

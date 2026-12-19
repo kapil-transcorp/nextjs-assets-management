@@ -65,6 +65,12 @@ import { GlobalSearchPalette } from "@/components/layout/global-search-palette";
 import { AppLogo } from "@/components/shared/app-logo";
 import { ThemeSwitcher } from "@/components/shared/theme-switcher";
 import type { ShellData } from "@/lib/services/shell-data";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import {
+  setSearchOpen,
+  setSidebarCollapsedOverride,
+} from "@/store/slices/ui-slice";
+import { invalidateAllWorkspace } from "@/store/slices/workspace-slice";
 import { cx } from "@/utils/cx";
 
 type IconComponent = ComponentType<{
@@ -126,7 +132,11 @@ export function DashboardShell({
 }) {
   const pathname = usePathname() || "/dashboard";
   const router = useRouter();
-  const [collapsedOverride, setCollapsedOverride] = useState<boolean | null>(null);
+  const dispatch = useAppDispatch();
+  const collapsedOverride = useAppSelector(
+    (state) => state.ui.sidebarCollapsedOverride,
+  );
+  const searchOpen = useAppSelector((state) => state.ui.searchOpen);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const storedCollapsed = useSyncExternalStore(
@@ -159,7 +169,6 @@ export function DashboardShell({
     () => "floating",
   );
   const collapsed = collapsedOverride ?? storedCollapsed;
-  const [searchOpen, setSearchOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -267,12 +276,14 @@ export function DashboardShell({
   }, [pathname]);
 
   async function handleSignOut() {
+    dispatch(invalidateAllWorkspace());
     await signOut({ callbackUrl: "/login" });
   }
 
   async function handleLogoutAll() {
     const res = await fetch("/api/auth/logout-all", { method: "POST" });
     if (res.ok) {
+      dispatch(invalidateAllWorkspace());
       toast.success("All sessions revoked", {
         description: "Signing you out from all devices.",
       });
@@ -318,7 +329,7 @@ export function DashboardShell({
             type="button"
             onClick={() => {
               if (isMobileDrawer) setMobileOpen(false);
-              setSearchOpen(true);
+              dispatch(setSearchOpen(true));
             }}
             aria-label="Global search"
             title={compact ? "Search (Ctrl+K)" : undefined}
@@ -520,7 +531,7 @@ export function DashboardShell({
                 if (window.innerWidth < 1024) {
                   setMobileOpen(true);
                 } else {
-                  setCollapsedOverride(!collapsed);
+                  dispatch(setSidebarCollapsedOverride(!collapsed));
                 }
               }}
             />
@@ -546,7 +557,7 @@ export function DashboardShell({
               variant="secondary"
               size="small"
               leadingIcon={RiSearchLine}
-              onClick={() => setSearchOpen(true)}
+              onClick={() => dispatch(setSearchOpen(true))}
               aria-label="Open global search"
             >
               <span className="hidden md:inline">Search</span>
@@ -705,7 +716,7 @@ export function DashboardShell({
       {/* Global Search Command Palette (Ctrl+K / Cmd+K) */}
       <GlobalSearchPalette
         isOpen={searchOpen}
-        onOpenChange={setSearchOpen}
+        onOpenChange={(open) => dispatch(setSearchOpen(open))}
       />
     </div>
   );

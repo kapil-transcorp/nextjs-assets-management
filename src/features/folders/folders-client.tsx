@@ -53,6 +53,15 @@ import { FileTypeIcon } from "@/components/shared/file-type-icon";
 import { FileUploadModal } from "@/components/shared/file-upload-modal";
 import { FOLDER_TOKEN_COLORS } from "@/config/constants";
 import type { FolderSummary } from "@/lib/services/folder-service";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { setFoldersViewMode } from "@/store/slices/ui-slice";
+import {
+  fetchFolderDetail,
+  fetchFolderTree,
+  hydrateTreeFolders,
+  invalidateFolders,
+  WORKSPACE_CACHE_TTL_MS,
+} from "@/store/slices/workspace-slice";
 import { cx } from "@/utils/cx";
 import { formatBytes, formatDate } from "@/utils/format";
 
@@ -107,25 +116,47 @@ export function FoldersClient({
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const dispatch = useAppDispatch();
+  const reduxTreeFolders = useAppSelector(
+    (state) => state.workspace.treeFolders,
+  );
+  const reduxTreeCachedAt = useAppSelector(
+    (state) => state.workspace.treeCachedAt,
+  );
+  const reduxFolderDetailsById = useAppSelector(
+    (state) => state.workspace.folderDetailsById,
+  );
+  const viewMode = useAppSelector((state) => state.ui.foldersViewMode);
 
   const hasInitialRoot = !currentFolderId && initialTreeFolders !== undefined;
-  const skippedInitialLoadRef = useRef(hasInitialRoot);
+  const cachedDetail = currentFolderId
+    ? reduxFolderDetailsById[currentFolderId]?.data
+    : undefined;
 
-  const [loading, setLoading] = useState(!hasInitialRoot);
+  const [loading, setLoading] = useState(
+    !(hasInitialRoot || reduxTreeFolders || cachedDetail),
+  );
   const [treeFolders, setTreeFolders] = useState<FolderSummary[]>(
-    initialTreeFolders ?? [],
+    initialTreeFolders ?? reduxTreeFolders ?? [],
   );
   const [folders, setFolders] = useState<FolderSummary[]>(
     hasInitialRoot
       ? (initialTreeFolders ?? []).filter((f) => f.parentId === null)
-      : [],
+      : currentFolderId && cachedDetail
+        ? cachedDetail.subfolders
+        : !currentFolderId && reduxTreeFolders
+          ? reduxTreeFolders.filter((f) => f.parentId === null)
+          : [],
   );
   const [currentFolder, setCurrentFolder] =
-    useState<FolderDetailResponse["folder"] | null>(null);
-  const [breadcrumbs, setBreadcrumbs] = useState<{ id: string; name: string }[]>([]);
-  const [files, setFiles] = useState<FolderFileItem[]>([]);
+    useState<FolderDetailResponse["folder"] | null>(cachedDetail?.folder ?? null);
+  const [breadcrumbs, setBreadcrumbs] = useState<{ id: string; name: string }[]>(
+    cachedDetail?.breadcrumbs ?? [],
+  );
+  const [files, setFiles] = useState<FolderFileItem[]>(
+    cachedDetail?.files ?? [],
+  );
 
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"name" | "updatedAt" | "size">("name");
 
@@ -164,52 +195,108 @@ export function FoldersClient({
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [treeFolders]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const treeReq = fetch("/api/folders?tree=1");
-      if (currentFolderId) {
-        const [treeRes, detailRes] = await Promise.all([
-          treeReq,
-          fetch(`/api/folders/${currentFolderId}`),
-        ]);
-        if (treeRes.ok) {
-          const td = await treeRes.json();
-          setTreeFolders(td.folders ?? []);
-        }
-        if (detailRes.ok) {
-          const dd: FolderDetailResponse = await detailRes.json();
-          setCurrentFolder(dd.folder);
-          setBreadcrumbs(dd.breadcrumbs ?? []);
-          setFolders(dd.subfolders ?? []);
-          setFiles(dd.files ?? []);
+  const loadData = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      const treeFresh =
+        !force &&
+        reduxTreeFolders !== null &&
+        reduxTreeCachedAt !== null &&
+        now - reduxTreeCachedAt < WORKSPACE_CACHE_TTL_MS;
+
+      if (!currentFolderId && hasInitialRoot && !force && !reduxTreeFolders) {
+        dispatch(hydrateTreeFolders(initialTreeFolders ?? []));
+        setLoading(false);
+        return;
+      }
+
+      if (!currentFolderId && treeFresh && reduxTreeFolders) {
+        setTreeFolders(reduxTreeFolders);
+        setFolders(reduxTreeFolders.filter((f) => f.parentId === null));
+        setCurrentFolder(null);
+        setBreadcrumbs([]);
+        setFiles([]);
+        setLoading(false);
+        return;
+      }
+
+      const detailEntry = currentFolderId
+        ? reduxFolderDetailsById[currentFolderId]
+        : undefined;
+      const detailFresh =
+        !force &&
+        detailEntry &&
+        now - detailEntry.cachedAt < WORKSPACE_CACHE_TTL_MS;
+
+      if (currentFolderId && treeFresh && detailFresh && reduxTreeFolders && detailEntry) {
+        setTreeFolders(reduxTreeFolders);
+        setCurrentFolder(detailEntry.data.folder);
+        setBreadcrumbs(detailEntry.data.breadcrumbs);
+        setFolders(detailEntry.data.subfolders);
+        setFiles(detailEntry.data.files);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const treePromise = treeFresh
+          ? Promise.resolve(reduxTreeFolders!)
+          : dispatch(fetchFolderTree()).unwrap();
+
+        if (currentFolderId) {
+          const detailPromise = detailFresh && detailEntry
+            ? Promise.resolve({ folderId: currentFolderId, data: detailEntry.data })
+            : dispatch(fetchFolderDetail(currentFolderId)).unwrap();
+
+          const [allTree, detailRes] = await Promise.all([
+            treePromise,
+            detailPromise,
+          ]).catch(() => [null, null] as const);
+
+          if (allTree) {
+            setTreeFolders(allTree);
+          }
+          if (detailRes) {
+            const dd = detailRes.data;
+            setCurrentFolder(dd.folder);
+            setBreadcrumbs(dd.breadcrumbs ?? []);
+            setFolders(dd.subfolders ?? []);
+            setFiles(dd.files ?? []);
+          } else {
+            toast.error("Unable to open folder");
+            router.push("/dashboard/folders");
+          }
         } else {
-          toast.error("Unable to open folder");
-          router.push("/dashboard/folders");
-        }
-      } else {
-        const treeRes = await treeReq;
-        if (treeRes.ok) {
-          const td = await treeRes.json();
-          const all: FolderSummary[] = td.folders ?? [];
+          const all = await treePromise;
           setTreeFolders(all);
           setFolders(all.filter((f) => f.parentId === null));
           setCurrentFolder(null);
           setBreadcrumbs([]);
           setFiles([]);
         }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [currentFolderId, router]);
+    },
+    [
+      currentFolderId,
+      dispatch,
+      hasInitialRoot,
+      initialTreeFolders,
+      reduxFolderDetailsById,
+      reduxTreeCachedAt,
+      reduxTreeFolders,
+      router,
+    ],
+  );
 
+  const initialMountRef = useRef(true);
   useEffect(() => {
-    if (skippedInitialLoadRef.current) {
-      skippedInitialLoadRef.current = false;
-      return;
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      void loadData(false);
     }
-    void loadData();
   }, [loadData]);
 
   const filteredFolders = useMemo(() => {
@@ -280,7 +367,8 @@ export function FoldersClient({
       setFormName("");
       setFormDesc("");
       setFormQuotaMb("");
-      await loadData();
+      dispatch(invalidateFolders());
+      await loadData(true);
     } catch (err) {
       toast.error("Error", { description: (err as Error).message });
     } finally {
@@ -305,7 +393,8 @@ export function FoldersClient({
       if (!res.ok) throw new Error(data.error || "Failed to update folder.");
       toast.success("Folder updated");
       setEditTarget(null);
-      await loadData();
+      dispatch(invalidateFolders());
+      await loadData(true);
     } catch (err) {
       toast.error("Error", { description: (err as Error).message });
     } finally {
@@ -328,7 +417,8 @@ export function FoldersClient({
       if (!res.ok) throw new Error(data.error || "Failed to move folder.");
       toast.success("Folder moved");
       setMoveTarget(null);
-      await loadData();
+      dispatch(invalidateFolders());
+      await loadData(true);
     } catch (err) {
       toast.error("Move blocked", { description: (err as Error).message });
     } finally {
@@ -352,7 +442,8 @@ export function FoldersClient({
       if (!res.ok) throw new Error(data.error || "Failed to copy folder.");
       toast.success("Folder copied");
       setCopyTarget(null);
-      await loadData();
+      dispatch(invalidateFolders());
+      await loadData(true);
     } catch (err) {
       toast.error("Error", { description: (err as Error).message });
     } finally {
@@ -495,7 +586,7 @@ export function FoldersClient({
                 selectedKeys={[viewMode]}
                 onSelectionChange={(keys) => {
                   const next = [...(keys as Set<string>)][0] as "grid" | "list";
-                  if (next) setViewMode(next);
+                  if (next) dispatch(setFoldersViewMode(next));
                 }}
               >
                 <SegmentedControlItem id="grid" aria-label="Grid view">
@@ -1059,7 +1150,8 @@ export function FoldersClient({
             throw new Error(d.error);
           }
           toast.success("Moved to Trash");
-          await loadData();
+          dispatch(invalidateFolders());
+          await loadData(true);
         }}
       />
 
@@ -1071,7 +1163,10 @@ export function FoldersClient({
         folderName={currentFolder?.name || "Root Workspace"}
         departmentId={currentFolder?.departmentId ?? null}
         folderOptions={treeFolders}
-        onUploaded={loadData}
+        onUploaded={() => {
+          dispatch(invalidateFolders());
+          return loadData(true);
+        }}
       />
     </div>
   );

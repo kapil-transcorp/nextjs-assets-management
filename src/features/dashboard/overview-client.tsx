@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import {
   Area,
@@ -45,6 +45,12 @@ import type {
   DashboardOverviewData,
   OverviewRangePreset,
 } from "@/features/dashboard/overview-service";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import {
+  fetchOverviewRange,
+  hydrateOverview,
+  WORKSPACE_CACHE_TTL_MS,
+} from "@/store/slices/workspace-slice";
 import { formatBytes, formatRelativeTime } from "@/utils/format";
 
 const CHART_COLORS = [
@@ -74,9 +80,22 @@ export function OverviewClient({
   initialData: DashboardOverviewData;
 }) {
   const router = useRouter();
-  const [data, setData] = useState(initialData);
+  const dispatch = useAppDispatch();
+  const overviewByKey = useAppSelector(
+    (state) => state.workspace.overviewByKey,
+  );
   const [preset, setPreset] = useState<OverviewRangePreset>(initialData.range.preset);
+  const [customKey, setCustomKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const activeKey = preset === "custom" && customKey ? customKey : preset;
+  const cachedEntry = overviewByKey[activeKey];
+  const data = cachedEntry?.data ?? initialData;
+
+  useEffect(() => {
+    const initialKey = initialData.range.preset;
+    dispatch(hydrateOverview({ key: initialKey, data: initialData }));
+  }, [dispatch, initialData]);
 
   const widgetsRaw = useSyncExternalStore(
     (cb) => {
@@ -108,16 +127,22 @@ export function OverviewClient({
     to?: string,
   ) {
     setPreset(nextPreset);
+    const key =
+      nextPreset === "custom" ? `custom:${from ?? ""}:${to ?? ""}` : nextPreset;
+    if (nextPreset === "custom") {
+      setCustomKey(key);
+    } else {
+      setCustomKey(null);
+    }
+
+    const existing = overviewByKey[key];
+    if (existing && Date.now() - existing.cachedAt < WORKSPACE_CACHE_TTL_MS) {
+      return;
+    }
+
     setLoading(true);
     try {
-      const params = new URLSearchParams({ preset: nextPreset });
-      if (from) params.set("from", from);
-      if (to) params.set("to", to);
-      const res = await fetch(`/api/dashboard/overview?${params.toString()}`);
-      if (res.ok) {
-        const next = await res.json();
-        setData(next);
-      }
+      await dispatch(fetchOverviewRange({ preset: nextPreset, from, to })).unwrap();
     } finally {
       setLoading(false);
     }

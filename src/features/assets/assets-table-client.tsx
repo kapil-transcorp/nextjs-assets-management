@@ -59,6 +59,15 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { FileTypeIcon } from "@/components/shared/file-type-icon";
 import { FileUploadModal } from "@/components/shared/file-upload-modal";
 import { DEFAULT_ALLOWED_EXTENSIONS } from "@/config/constants";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { setAssetsViewMode } from "@/store/slices/ui-slice";
+import {
+  fetchAssetsPage,
+  hydrateAssetPage,
+  invalidateAssets,
+  toggleAssetFavoriteInCache,
+  WORKSPACE_CACHE_TTL_MS,
+} from "@/store/slices/workspace-slice";
 import { formatBytes, formatDate } from "@/utils/format";
 
 export interface AssetRow {
@@ -112,8 +121,11 @@ export function AssetsTableClient({
   void _departments;
   const router = useRouter();
   const searchParams = useSearchParams();
-
-  const skippedInitialFetchRef = useRef(Boolean(initialData));
+  const dispatch = useAppDispatch();
+  const assetPagesByKey = useAppSelector(
+    (state) => state.workspace.assetPagesByKey,
+  );
+  const viewMode = useAppSelector((state) => state.ui.assetsViewMode);
 
   const [files, setFiles] = useState<AssetRow[]>(initialData?.files ?? []);
   const [loading, setLoading] = useState(!initialData);
@@ -130,7 +142,6 @@ export function AssetsTableClient({
   const departmentFilter = "all";
   const [sortBy, setSortBy] = useState<"updatedAt" | "name" | "sizeBytes" | "createdAt">("updatedAt");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
 
   const [visibleCols, setVisibleCols] = useState<Record<string, boolean>>({
     type: true,
@@ -157,43 +168,72 @@ export function AssetsTableClient({
   const [deleteTargetIds, setDeleteTargetIds] = useState<string[] | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
-  const fetchFiles = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        scope,
-        page: String(page),
-        pageSize: "15",
-        sortBy,
-        sortDir,
-      });
-      if (search.trim()) params.set("search", search.trim());
-      if (extensionFilter !== "all") params.set("extension", extensionFilter);
-      if (departmentFilter !== "all") params.set("departmentId", departmentFilter);
-
-      const res = await fetch(`/api/files?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setFiles(data.files ?? []);
-        setTotalPages(data.pagination?.totalPages ?? 1);
-        setTotalCount(data.pagination?.total ?? 0);
-        setSelectedIds(new Set());
-      }
-    } finally {
-      setLoading(false);
-    }
+  const buildQueryString = useCallback(() => {
+    const params = new URLSearchParams({
+      scope,
+      page: String(page),
+      pageSize: "15",
+      sortBy,
+      sortDir,
+    });
+    if (search.trim()) params.set("search", search.trim());
+    if (extensionFilter !== "all") params.set("extension", extensionFilter);
+    if (departmentFilter !== "all") params.set("departmentId", departmentFilter);
+    return params.toString();
   }, [scope, page, sortBy, sortDir, search, extensionFilter, departmentFilter]);
 
+  const fetchFiles = useCallback(
+    async (force = false) => {
+      const qs = buildQueryString();
+      const cacheEntry = assetPagesByKey[qs];
+      if (
+        !force &&
+        cacheEntry &&
+        Date.now() - cacheEntry.cachedAt < WORKSPACE_CACHE_TTL_MS
+      ) {
+        setFiles(cacheEntry.data.files);
+        setTotalPages(cacheEntry.data.pagination.totalPages);
+        setTotalCount(cacheEntry.data.pagination.total);
+        setSelectedIds(new Set());
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const res = await dispatch(
+          fetchAssetsPage({ key: qs, queryString: qs }),
+        ).unwrap();
+        setFiles(res.data.files ?? []);
+        setTotalPages(res.data.pagination?.totalPages ?? 1);
+        setTotalCount(res.data.pagination?.total ?? 0);
+        setSelectedIds(new Set());
+      } finally {
+        setLoading(false);
+      }
+    },
+    [assetPagesByKey, buildQueryString, dispatch],
+  );
+
+  const hydratedInitialRef = useRef(false);
   useEffect(() => {
-    if (skippedInitialFetchRef.current) {
-      skippedInitialFetchRef.current = false;
+    if (!hydratedInitialRef.current && initialData) {
+      hydratedInitialRef.current = true;
+      const qs = new URLSearchParams({
+        scope,
+        page: String(initialData.pagination.page),
+        pageSize: String(initialData.pagination.pageSize),
+        sortBy: "updatedAt",
+        sortDir: "desc",
+      }).toString();
+      dispatch(hydrateAssetPage({ key: qs, data: initialData }));
       return;
     }
     const t = window.setTimeout(() => {
-      void fetchFiles();
+      void fetchFiles(false);
     }, 150);
     return () => window.clearTimeout(t);
-  }, [fetchFiles]);
+  }, [dispatch, fetchFiles, initialData, scope]);
 
   const allSelected =
     files.length > 0 && files.every((f) => selectedIds.has(f.id));
@@ -222,6 +262,7 @@ export function AssetsTableClient({
       body: JSON.stringify({ resourceType: "FILE", fileId: file.id }),
     });
     if (res.ok) {
+      dispatch(toggleAssetFavoriteInCache(file.id));
       setFiles((prev) =>
         prev.map((f) =>
           f.id === file.id ? { ...f, isFavorite: !f.isFavorite } : f,
@@ -251,7 +292,8 @@ export function AssetsTableClient({
       if (!res.ok) throw new Error(data.error || "Failed to update file.");
       toast.success("File updated");
       setRenameTarget(null);
-      await fetchFiles();
+      dispatch(invalidateAssets());
+      await fetchFiles(true);
     } catch (err) {
       toast.error("Error", { description: (err as Error).message });
     } finally {
@@ -282,7 +324,8 @@ export function AssetsTableClient({
       );
       setMoveTargetIds(null);
       setCopyTargetIds(null);
-      await fetchFiles();
+      dispatch(invalidateAssets());
+      await fetchFiles(true);
     } catch (err) {
       toast.error("Error", { description: (err as Error).message });
     } finally {
@@ -430,7 +473,7 @@ export function AssetsTableClient({
             selectedKeys={[viewMode]}
             onSelectionChange={(keys) => {
               const next = [...(keys as Set<string>)][0] as "list" | "grid";
-              if (next) setViewMode(next);
+              if (next) dispatch(setAssetsViewMode(next));
             }}
           >
             <SegmentedControlItem id="list" aria-label="List table view">
@@ -982,7 +1025,8 @@ export function AssetsTableClient({
             throw new Error(d.error);
           }
           toast.success("Moved to Trash");
-          await fetchFiles();
+          dispatch(invalidateAssets());
+          await fetchFiles(true);
         }}
       />
 
@@ -991,7 +1035,10 @@ export function AssetsTableClient({
         isOpen={uploadOpen}
         onOpenChange={setUploadOpen}
         folderOptions={folders}
-        onUploaded={fetchFiles}
+        onUploaded={() => {
+          dispatch(invalidateAssets());
+          return fetchFiles(true);
+        }}
       />
     </div>
   );
