@@ -39,6 +39,11 @@ yarn-error.log*
 /playwright-report/
 /test-results/
 
+# cloudflare / opennext build artifacts
+/.open-next/
+/.wrangler/
+.dev.vars*
+
 # vercel
 .vercel
 
